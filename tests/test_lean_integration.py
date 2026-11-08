@@ -1,6 +1,6 @@
-import os
 import shutil
 import subprocess
+from pathlib import Path
 import pytest
 from pyformlang.finite_automaton import (
     NondeterministicFiniteAutomaton,
@@ -13,11 +13,9 @@ from formlang_lean_bridge import export_automaton
 @pytest.mark.lean
 def test_generated_lean_module_compiles(tmp_path):
     lake = shutil.which("lake")
-    project = os.environ.get("LEAN_PROJECT_PATH")
-    if not lake or not project:
-        pytest.skip(
-            "Requires `lake` on PATH and LEAN_PROJECT_PATH pointing to a Lean project"
-        )
+    project = Path(__file__).resolve().parents[1]
+    if not lake:
+        pytest.skip("Requires `lake` on PATH")
     nfa = NondeterministicFiniteAutomaton()
     nfa.add_transition("s", "a", "f")
     nfa.add_start_state("s")
@@ -35,9 +33,9 @@ def test_generated_lean_module_compiles(tmp_path):
 @pytest.mark.lean
 def test_generated_epsilon_nfa_lean_module_compiles(tmp_path):
     lake = shutil.which("lake")
-    project = os.environ.get("LEAN_PROJECT_PATH")
-    if not lake or not project:
-        pytest.skip("Requires `lake` on PATH and LEAN_PROJECT_PATH pointing to a Lean project")
+    project = Path(__file__).resolve().parents[1]
+    if not lake:
+        pytest.skip("Requires `lake` on PATH")
 
     enfa = EpsilonNFA()
     enfa.add_transitions([

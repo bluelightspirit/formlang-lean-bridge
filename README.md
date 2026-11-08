@@ -13,8 +13,11 @@ This is very time consuming for some phases to bridge together through ChatGPT s
 ### Implemented
 
 - DFA, NFA, and EpsilonNFA export from Pyformlang to self-contained Lean 4 definitions.
-- Explicit integer encodings for states and alphabet symbols, with a JSON manifest mapping exported identifiers back to their original values.
+- Explicit integer encodings for states and alphabet symbols, with a JSON manifest containing descriptive metadata (`python_repr`) for the original values. The representation is not a reversible serialization.
 - Support for multiple initial states and nondeterministic transitions.
+- The declared alphabet is exported independently of transitions, so declared-but-unused symbols are retained; epsilon is represented separately from ordinary symbols.
+- State and symbol identity uses Python equality and hashing, not `repr()`. Distinct values with identical representations retain distinct IDs.
+- Transition endpoints must belong to the declared state set, and ordinary transition labels must belong to the declared alphabet.
 - Executable Lean acceptance semantics for DFAs, NFAs, and epsilon-NFAs, including epsilon closure.
 - Optional concrete acceptance checks generated as Lean `by decide` examples.
 - Optional PyPantograph integration for loading definitions, inspecting declarations, and submitting propositions to Lean.
@@ -39,6 +42,12 @@ The Lean formalization includes:
 
 The formal acceptance-preservation result is narrower than a general proof of correctness for the entire Python-to-Lean export pipeline. The Lean theorem does not establish correctness for arbitrary Pyformlang objects or all possible exporter inputs.
 
+### Exporter identity and ordering contract
+
+Within an export, each distinct state or symbol under Python equality and hashing receives its own integer ID. The manifest's `python_repr` field is descriptive only: it is not guaranteed to be unique or reversible, and must not be used as an identity key.
+
+IDs are ordered using the value's type module, type name, and representation. If distinct values have identical ordering keys, their encounter order is retained. Consequently, cross-run ID ordering is not guaranteed for arbitrary custom objects with tied keys when their encounter order is itself unstable (for example, values obtained from an unordered collection). This does not change the represented automaton language.
+
 ### Not implemented or not yet formally verified
 
 - FST (finite-state transducer), CFG (context-free grammar), and PDA (pushdown automaton) export.
@@ -56,12 +65,10 @@ I do declare this as vibecoded instead of just "Permissive AI Policy" per https:
 
 The test suite covers Python export, Lean compilation, acceptance semantics, edge cases, differential testing, transformations, and optional PyPantograph integration.
 
-The latest full test run completed with **26 passing tests**, including the configured PyPantograph and actual Lean compiler checks.
+The latest full test run completed with **32 passed and 3 skipped**. The skipped tests are optional PyPantograph tests requiring explicit configuration.
 
 Lean and PyPantograph tests require their respective external tools and a configured Lean project.
 
-Not implemented yet: FST/CFG/PDA export, a general proof that the Python
-and Lean automata denote the same language, or verified determinization/minimization.
 
 ## Install
 
@@ -115,14 +122,14 @@ The generated module defines `stateCount`, `symbolCount`, `transitions`,
 
 The wrapper is deliberately optional because PyPantograph's API can vary by
 release. See `pantograph.py`; it uses the upstream `pantograph.server.Server`
-interface and exposes a small `prove()` method. You may need to adapt its
+interface and exposes a small `prove_by_decide()` method. You may need to adapt its
 constructor or result handling to the exact version installed.
 
 ```python
 from formlang_lean_bridge import PantographVerifier
 
 verifier = PantographVerifier(project_path=".")
-result = verifier.prove("ExampleNFA.accepts [0, 1] = true")
+result = verifier.prove_by_decide("ExampleNFA.accepts [0, 1] = true")
 print(result)
 ```
 

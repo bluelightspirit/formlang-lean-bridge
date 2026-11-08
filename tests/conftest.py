@@ -1,8 +1,19 @@
 def accepts_from_manifest(manifest, word):
-    alphabet = {
-        item["python_repr"]: item["id"]
-        for item in manifest["alphabet"]
-    }
+    alphabet = {}
+    for item in manifest["alphabet"]:
+        alphabet.setdefault(item["python_repr"], []).append(item["id"])
+
+    def resolve_symbol(token):
+        key = repr(getattr(token, "value", token))
+        matches = alphabet.get(key, [])
+        if not matches:
+            return None
+        if len(matches) != 1:
+            raise ValueError(
+                f"Ambiguous symbol repr {key!r}; the manifest repr is descriptive, "
+                "not a unique symbol identifier"
+            )
+        return matches[0]
 
     outgoing = {}
     for edge in manifest["transitions"]:
@@ -30,11 +41,9 @@ def accepts_from_manifest(manifest, word):
     current = epsilon_closure(manifest["start_state_ids"])
 
     for token in word:
-        key = repr(getattr(token, "value", token))
-        if key not in alphabet:
+        symbol_id = resolve_symbol(token)
+        if symbol_id is None:
             return False
-
-        symbol_id = alphabet[key]
         next_states = set()
 
         for state in current:

@@ -1,6 +1,6 @@
-import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from pyformlang.finite_automaton import NondeterministicFiniteAutomaton
@@ -11,10 +11,10 @@ from formlang_lean_bridge import export_automaton
 @pytest.mark.lean
 def test_edge_cases_are_verified_by_lean(tmp_path):
     lake = shutil.which("lake")
-    project = os.environ.get("LEAN_PROJECT_PATH")
+    project = Path(__file__).resolve().parents[1]
 
-    if not lake or not project:
-        pytest.skip("Requires lake and LEAN_PROJECT_PATH")
+    if not lake:
+        pytest.skip("Requires `lake` on PATH")
 
     cases = []
 

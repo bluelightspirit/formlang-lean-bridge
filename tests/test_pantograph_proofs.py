@@ -14,9 +14,7 @@ def test_pantograph_proves_concrete_subset_dfa_acceptance_and_rejection(tmp_path
 
     from formlang_lean_bridge import PantographVerifier
 
-    project = os.environ.get("LEAN_PROJECT_PATH")
-    if not project:
-        pytest.skip("Set LEAN_PROJECT_PATH to a configured Lean project")
+    project = Path(__file__).resolve().parents[1]
 
     formal_file = (
         Path(__file__).resolve().parents[1]

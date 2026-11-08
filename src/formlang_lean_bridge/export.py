@@ -29,9 +29,16 @@ def _unwrap(value: Any) -> Any:
     return getattr(value, "value", value)
 
 
-def _sort_key(value: Any) -> tuple[str, str]:
+def _sort_key(value: Any) -> tuple[str, str, str]:
+    """Return a descriptive ordering key, never an object identity key.
+
+    Equal keys retain the input collection's encounter order. Distinct values
+    with identical types and repr() strings remain distinct because the ID maps
+    use Python equality and hashing.
+    """
     value = _unwrap(value)
-    return type(value).__name__, repr(value)
+    value_type = type(value)
+    return value_type.__module__, value_type.__qualname__, repr(value)
 
 
 def _lean_namespace(name: str) -> str:
@@ -63,18 +70,31 @@ def export_automaton(
 
     state_ids = {state: i for i, state in enumerate(states)}
 
-    # Separate epsilon edges from ordinary symbol transitions.
+    # The declared alphabet is independent of which symbols happen to occur
+    # on transitions. Keep declared-but-unused symbols in the encoding.
+    alphabet_set = {
+        symbol for symbol in automaton.symbols if not _is_epsilon(symbol)
+    }
+
+    # Separate epsilon edges from ordinary transitions and reject malformed
+    # automata whose ordinary transition labels are not declared.
     edges = list(automaton)
-    alphabet_set = set()
     epsilon_transition_set = set()
 
     for source, symbol, target in edges:
+        if source not in state_ids or target not in state_ids:
+            raise ValueError(
+                f"Transition endpoint is not in the declared state set: "
+                f"{source!r} -> {target!r}"
+            )
         if _is_epsilon(symbol):
             epsilon_transition_set.add(
                 (state_ids[source], state_ids[target])
             )
-        else:
-            alphabet_set.add(symbol)
+        elif symbol not in alphabet_set:
+            raise ValueError(
+                f"Transition symbol {symbol!r} is not in the declared alphabet"
+            )
 
     alphabet = sorted(alphabet_set, key=_sort_key)
     symbol_ids = {symbol: i for i, symbol in enumerate(alphabet)}

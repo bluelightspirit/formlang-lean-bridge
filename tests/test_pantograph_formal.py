@@ -13,9 +13,7 @@ def test_pantograph_loads_and_inspects_formal_automata_theorem():
 
     from formlang_lean_bridge import PantographVerifier
 
-    project_path = os.environ.get("LEAN_PROJECT_PATH")
-    if not project_path:
-        pytest.skip("Set LEAN_PROJECT_PATH to a configured Lean project")
+    project_path = Path(__file__).resolve().parents[1]
 
     formal_file = (
         Path(__file__).resolve().parents[1]
