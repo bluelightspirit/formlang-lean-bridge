@@ -10,6 +10,8 @@ This is very time consuming for some phases to bridge together through ChatGPT s
 
 As for why there's tons of lean files, you can thank ChatGPT for going down the rabbit hole of trying to make Mathlib4 DFA/NFA from scratch. Pretty sure it is better to just use those libraries then merge that with pyformlang, maybe doing the reverse of what pypantograph does as that basically lets you call lean 4 from python but not really the other way around as far as i'm aware. The end goal is supposed to bridge Pyformlang, Lean 4, and PyPantograph in terms of math, and have Typst/LaTeX/Lean 4 be available for symbol use in user preferences.
 
+We are migrating this to https://github.com/bluelightspirit/fsm/tree/my-main/experiments/formlang-cslib-adapter-poc and going from scratch as this is too far in the wrong direction imo.
+
 ## Scope in 0.2.0
 
 ### Implemented
