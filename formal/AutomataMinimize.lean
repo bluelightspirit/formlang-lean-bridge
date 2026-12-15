@@ -636,6 +636,49 @@ theorem reachableWithin_mem_reachableStates_of_bound
     A fuel extra [some A.initial]
     (reachableWithin_mem_reachableStatesFuel A hreachable)
 
+/-- Every member of a bounded reachability expansion is reachable. -/
+theorem reachableStatesFuel_mem_reachable
+    (A : FiniteDFA Q α)
+    (fuel : Nat)
+    (current : List (Option Q))
+    (hcurrent : ∀ state, state ∈ current → Reachable A state) :
+    ∀ state, state ∈ reachableStatesFuel A fuel current →
+      Reachable A state := by
+  induction fuel generalizing current with
+  | zero =>
+      intro state hstate
+      simpa [reachableStatesFuel] using hcurrent state hstate
+  | succ fuel ih =>
+      intro state hstate
+      have hstep :
+          state ∈ reachableStep A (reachableStatesFuel A fuel current) := by
+        simpa [reachableStatesFuel] using hstate
+      simp only [reachableStep, List.mem_eraseDups] at hstep
+      rcases List.mem_append.mp hstep with hcurrentState | hnext
+      · exact ih current hcurrent state hcurrentState
+      · rcases List.mem_flatMap.mp hnext with
+          ⟨source, hsource, hmapped⟩
+        rcases List.mem_map.mp hmapped with
+          ⟨symbol, hsymbol, htransition⟩
+        exact Reachable.step (ih current hcurrent source hsource)
+          hsymbol htransition
+
+/-- Every state in the bounded reachable-state enumeration is reachable. -/
+theorem reachableStates_mem_reachable
+    (A : FiniteDFA Q α)
+    {state : Option Q}
+    (hstate : state ∈ reachableStates A) :
+    Reachable A state := by
+  unfold reachableStates at hstate
+  exact reachableStatesFuel_mem_reachable
+    A (A.states.length + 1) [some A.initial]
+    (by
+      intro item hitem
+      simp only [List.mem_singleton] at hitem
+      subst item
+      exact Reachable.initial)
+    state hstate
+
 /--
 Every state reachable by a finite path appears in the bounded
 reachable-state enumeration of a well-formed finite DFA.
@@ -3936,6 +3979,21 @@ theorem refinedPartition_stable
 
       omega
 
+/-- A declared-symbol successor of an enumerated reachable state is
+also present in the bounded reachable-state enumeration. -/
+theorem reachableStates_contains_successor
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A)
+    {state next : Option Q}
+    {symbol : α}
+    (hstate : state ∈ reachableStates A)
+    (hsymbol : symbol ∈ A.alphabet)
+    (hnext : liftedTransition A state symbol = next) :
+    next ∈ reachableStates A := by
+  apply reachable_mem_reachableStates A hwf
+  exact Reachable.step
+    (reachableStates_mem_reachable A hstate) hsymbol hnext
+
 def liftedRun (A : FiniteDFA Q α) (word : List α) : Option Q :=
   word.foldl (fun current symbol =>
     liftedTransition A current symbol) (some A.initial)
@@ -4142,6 +4200,47 @@ theorem refinedPartition_transition_same_block
   rw [hstable] at hgrowth
   omega
 
+
+/--
+All states in a final refined block agree on acceptance.
+-/
+theorem refinedPartition_acceptance_consistent
+    (A : FiniteDFA Q α)
+    (block : List (Option Q))
+    (state other : Option Q)
+    (hblock : block ∈ refinedPartition A)
+    (hstate : state ∈ block)
+    (hother : other ∈ block) :
+    liftedAccepting A state = liftedAccepting A other := by
+  unfold refinedPartition at hblock
+  exact refinePartitionFuel_preserves_acceptance_consistency
+    A (reachableStates A).length (initialPartition A)
+    (by
+      intro part hpart state other hstate hother
+      exact initialPartition_acceptance_consistent
+        A part state other hpart hstate hother)
+    block state other hblock hstate hother
+
+/--
+Every final refined block has a representative given by its head.
+-/
+theorem refinedPartition_head_mem
+    (A : FiniteDFA Q α)
+    (block : List (Option Q))
+    (hblock : block ∈ refinedPartition A) :
+    ∃ representative,
+      block.head? = some representative ∧ representative ∈ block := by
+  have hnonempty : block ≠ [] := by
+    unfold refinedPartition at hblock
+    exact refinePartitionFuel_preserves_nonempty
+      A (reachableStates A).length (initialPartition A)
+      (initialPartition_blocks_nonempty A) block hblock
+  cases block with
+  | nil =>
+      exact False.elim (hnonempty rfl)
+  | cons head tail =>
+      exact ⟨head, rfl, by simp⟩
+
 /-- The block containing the original initial state. -/
 def quotientInitial (A : FiniteDFA Q α) :
     List (Option Q) :=
@@ -4183,6 +4282,130 @@ def quotientDFA (A : FiniteDFA Q α) :
   initial := quotientInitial A
   accepting := quotientAccepting A
   transition := quotientTransition A
+
+/--
+A quotient transition from a block is defined for every declared
+symbol, and its destination contains the successor of every state
+in the source block.
+-/
+theorem quotientTransition_corresponds
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A)
+    (block : List (Option Q))
+    (state : Option Q)
+    (symbol : α)
+    (hblock : block ∈ refinedPartition A)
+    (hstate : state ∈ block)
+    (hsymbol : symbol ∈ A.alphabet) :
+    ∃ target,
+      quotientTransition A block symbol = some target ∧
+      liftedTransition A state symbol ∈ target := by
+  obtain ⟨representative, hhead, hrepresentative⟩ :=
+    refinedPartition_head_mem A block hblock
+
+  have hrepReach :=
+    refinedPartition_blocks_subset_reachable
+      A block hblock representative hrepresentative
+  have hstateReach :=
+    refinedPartition_blocks_subset_reachable
+      A block hblock state hstate
+
+  have hrepNext :=
+    reachableStates_contains_successor
+      A hwf hrepReach hsymbol rfl
+  have hstateNext :=
+    reachableStates_contains_successor
+      A hwf hstateReach hsymbol rfl
+
+  obtain ⟨repDest, hrepDest, hrepDestMem⟩ :=
+    refinedPartition_coverage A
+      (liftedTransition A representative symbol) hrepNext
+  obtain ⟨stateDest, hstateDest, hstateDestMem⟩ :=
+    refinedPartition_coverage A
+      (liftedTransition A state symbol) hstateNext
+
+  obtain ⟨foundRepDest, hfindRep⟩ :=
+    findBlock?_exists_of_covered
+      (refinedPartition A)
+      (liftedTransition A representative symbol)
+      ⟨repDest, hrepDest, hrepDestMem⟩
+
+  have hfoundRepMem :=
+    findBlock?_some
+      (refinedPartition A)
+      (liftedTransition A representative symbol)
+      foundRepDest hfindRep
+
+  obtain ⟨foundStateDest, hfindState⟩ :=
+    findBlock?_exists_of_covered
+      (refinedPartition A)
+      (liftedTransition A state symbol)
+      ⟨stateDest, hstateDest, hstateDestMem⟩
+
+  have hfoundStateMem :=
+    findBlock?_some
+      (refinedPartition A)
+      (liftedTransition A state symbol)
+      foundStateDest hfindState
+
+  have hdestEq :=
+    refinedPartition_transition_same_block
+      A hwf block foundRepDest foundStateDest
+      symbol representative state
+      hblock hrepresentative hstate hsymbol
+      hfoundRepMem.1 hfoundRepMem.2
+      hfoundStateMem.1 hfoundStateMem.2
+
+  refine ⟨foundRepDest, ?_, ?_⟩
+  · simp [quotientTransition, hhead, hfindRep]
+  · rw [hdestEq]
+    exact hfoundStateMem.2
+
+/--
+A quotient lifted transition preserves block membership for
+every state in the source block.
+-/
+theorem quotientLiftedTransition_corresponds
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A)
+    (block : List (Option Q))
+    (state : Option Q)
+    (symbol : α)
+    (hblock : block ∈ refinedPartition A)
+    (hstate : state ∈ block)
+    (hsymbol : symbol ∈ A.alphabet) :
+    ∃ target,
+      liftedTransition (quotientDFA A) (some block) symbol =
+        some target ∧
+      liftedTransition A state symbol ∈ target := by
+  obtain ⟨target, htransition, hmembership⟩ :=
+    quotientTransition_corresponds
+      A hwf block state symbol hblock hstate hsymbol
+  exact ⟨target, by
+    simpa [liftedTransition, quotientDFA] using htransition,
+    hmembership⟩
+
+
+/--
+The quotient initial block contains the original DFA's initial state.
+-/
+theorem quotientInitial_contains_initial
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A) :
+    some A.initial ∈ quotientInitial A := by
+  have hreachable :=
+    reachable_mem_reachableStates A hwf Reachable.initial
+  obtain ⟨block, hblock, hstate⟩ :=
+    refinedPartition_coverage A (some A.initial) hreachable
+  obtain ⟨initialBlock, hfind⟩ :=
+    findBlock?_exists_of_covered
+      (refinedPartition A) (some A.initial)
+      ⟨block, hblock, hstate⟩
+  have hmember :=
+    (findBlock?_some
+      (refinedPartition A) (some A.initial)
+      initialBlock hfind).2
+  simpa [quotientInitial, hfind] using hmember
 
 /--
 The quotient DFA is well formed: its initial block exists,
@@ -4230,5 +4453,1273 @@ theorem quotientDFA_wellFormed
           (refinedPartition A)
           (liftedTransition A representative symbol)
           target htransition).1
+
+/--
+Running the same word from a quotient block and any original state
+inside it produces a quotient block containing the original result.
+-/
+theorem quotientRun_corresponds_from
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A)
+    (block : List (Option Q))
+    (state : Option Q)
+    (hblock : block ∈ refinedPartition A)
+    (hstate : state ∈ block)
+    (word : List α)
+    (hword : ∀ symbol ∈ word, symbol ∈ A.alphabet) :
+    ∃ target,
+      List.foldl
+        (fun current symbol =>
+          liftedTransition (quotientDFA A) current symbol)
+        (some block) word = some target ∧
+      target ∈ refinedPartition A ∧
+      List.foldl
+        (fun current symbol =>
+          liftedTransition A current symbol)
+        state word ∈ target := by
+  induction word generalizing block state hblock hstate with
+  | nil =>
+      exact ⟨block, rfl, hblock, hstate⟩
+  | cons symbol rest ih =>
+      have hsymbol : symbol ∈ A.alphabet :=
+        hword symbol (by simp)
+      have hrest : ∀ item ∈ rest, item ∈ A.alphabet := by
+        intro item hitem
+        exact hword item (by simp [hitem])
+
+      obtain ⟨nextBlock, hqstep, hstep⟩ :=
+        quotientLiftedTransition_corresponds
+          A hwf block state symbol hblock hstate hsymbol
+
+      have hqwf := quotientDFA_wellFormed A hwf
+      have hqstep' :
+          quotientTransition A block symbol = some nextBlock := by
+        change quotientTransition A block symbol = some nextBlock
+          at hqstep
+        exact hqstep
+
+      have hnextBlock : nextBlock ∈ refinedPartition A :=
+        hqwf.2.2 block symbol nextBlock hblock hsymbol hqstep'
+
+      obtain ⟨target, hqrun, htarget, horun⟩ :=
+        ih nextBlock (liftedTransition A state symbol)
+          hnextBlock hstep hrest
+
+      refine ⟨target, ?_, htarget, horun⟩
+      simpa [List.foldl_cons, hqstep] using hqrun
+
+/--
+The quotient run from its initial block always contains the
+corresponding original lifted run state.
+-/
+theorem liftedRun_quotient_corresponds
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A)
+    (word : List α)
+    (hword : ∀ symbol ∈ word, symbol ∈ A.alphabet) :
+    ∃ block,
+      liftedRun (quotientDFA A) word = some block ∧
+      block ∈ refinedPartition A ∧
+      liftedRun A word ∈ block := by
+  have hblock : quotientInitial A ∈ refinedPartition A :=
+    (quotientDFA_wellFormed A hwf).1
+  have hstate : some A.initial ∈ quotientInitial A :=
+    quotientInitial_contains_initial A hwf
+  obtain ⟨block, hqrun, hblock', horun⟩ :=
+    quotientRun_corresponds_from
+      A hwf (quotientInitial A) (some A.initial)
+      hblock hstate word hword
+  exact ⟨block,
+    by simpa [liftedRun, quotientDFA] using hqrun,
+    hblock',
+    by simpa [liftedRun] using horun⟩
+
+/--
+The quotient block's accepting status agrees with every original
+state contained in that block.
+-/
+theorem quotientAccepting_corresponds
+    (A : FiniteDFA Q α)
+    (block : List (Option Q))
+    (state : Option Q)
+    (hblock : block ∈ refinedPartition A)
+    (hstate : state ∈ block) :
+    liftedAccepting (quotientDFA A) (some block) =
+      liftedAccepting A state := by
+  obtain ⟨representative, hhead, hrepresentative⟩ :=
+    refinedPartition_head_mem A block hblock
+
+  have hconsistent :=
+    refinedPartition_acceptance_consistent
+      A block representative state
+      hblock hrepresentative hstate
+
+  have hquotient :
+      liftedAccepting (quotientDFA A) (some block) =
+        liftedAccepting A representative := by
+    simp [liftedAccepting, quotientDFA, quotientAccepting,
+      List.contains_iff_mem, hblock, hhead]
+
+  exact hquotient.trans hconsistent
+/--
+The quotient DFA recognizes exactly the same words as the original
+DFA, for words over the declared alphabet.
+-/
+theorem quotient_accepts_iff
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A)
+    (word : List α)
+    (hword : ∀ symbol ∈ word, symbol ∈ A.alphabet) :
+    accepts (quotientDFA A) word = accepts A word := by
+  obtain ⟨block, hquotientRun, hblock, horiginalRun⟩ :=
+    liftedRun_quotient_corresponds A hwf word hword
+
+  have haccept :=
+    quotientAccepting_corresponds
+      A block (liftedRun A word) hblock horiginalRun
+
+  simpa [accepts, hquotientRun] using haccept
+
+
+theorem quotient_every_block_reachable
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A)
+    (block : List (Option Q))
+    (hblock : block ∈ refinedPartition A) :
+    Reachable (quotientDFA A) (some block) := by
+  obtain ⟨representative, hhead, hrepresentative⟩ :=
+    refinedPartition_head_mem A block hblock
+
+  have hreachable : Reachable A representative :=
+    reachableStates_mem_reachable A
+      (refinedPartition_blocks_subset_reachable
+        A block hblock representative hrepresentative)
+
+  have hquotient :
+      ∀ state, Reachable A state →
+        ∃ currentBlock,
+          currentBlock ∈ refinedPartition A ∧
+          state ∈ currentBlock ∧
+          Reachable (quotientDFA A) (some currentBlock) := by
+    intro state hreach
+    induction hreach with
+    | initial =>
+        exact ⟨quotientInitial A,
+          (quotientDFA_wellFormed A hwf).1,
+          quotientInitial_contains_initial A hwf,
+          Reachable.initial⟩
+    | @step state next symbol hprevious hsymbol htransition ih =>
+        obtain ⟨currentBlock, hcurrentBlock, hstate, hcurrentReach⟩ :=
+          ih
+        obtain ⟨nextBlock, hquotientStep, horiginalStep⟩ :=
+          quotientLiftedTransition_corresponds
+            A hwf currentBlock state symbol
+            hcurrentBlock hstate hsymbol
+
+        have hnextmem : next ∈ nextBlock := by
+          simpa [htransition] using horiginalStep
+
+        have hnextBlock : nextBlock ∈ refinedPartition A :=
+          (quotientDFA_wellFormed A hwf).2.2
+            currentBlock symbol nextBlock
+            hcurrentBlock hsymbol hquotientStep
+
+        have hquotientTransition :
+            liftedTransition (quotientDFA A)
+                (some currentBlock) symbol = some nextBlock := by
+          simpa [liftedTransition, quotientDFA] using hquotientStep
+
+        exact ⟨nextBlock, hnextBlock, hnextmem,
+          Reachable.step hcurrentReach hsymbol hquotientTransition⟩
+
+  obtain ⟨otherBlock, hotherBlock, hrepOther, hotherReach⟩ :=
+    hquotient representative hreachable
+
+  have hdisjoint := refinedPartition_pairwise_disjoint A
+  have heq : otherBlock = block := by
+    by_cases heq : otherBlock = block
+    · exact heq
+    · exact False.elim
+        (hdisjoint otherBlock hotherBlock block hblock
+          heq representative hrepOther hrepresentative)
+
+  simpa [heq] using hotherReach
+
+
+def liftedRunFrom
+    (A : FiniteDFA Q α)
+    (start : Option Q)
+    (word : List α) : Option Q :=
+  word.foldl (fun current symbol =>
+    liftedTransition A current symbol) start
+
+
+theorem liftedRunFrom_cons
+    (A : FiniteDFA Q α)
+    (start : Option Q)
+    (symbol : α)
+    (word : List α) :
+    liftedRunFrom A start (symbol :: word) =
+      liftedRunFrom A (liftedTransition A start symbol) word := by
+  rfl
+
+
+theorem refinePartitionFuel_succ_right
+    (A : FiniteDFA Q α)
+    (fuel : Nat)
+    (partition : List (List (Option Q))) :
+    refinePartitionFuel A (fuel + 1) partition =
+      refinePartition A (refinePartitionFuel A fuel partition) := by
+  induction fuel generalizing partition with
+  | zero =>
+      simp [refinePartitionFuel]
+  | succ fuel ih =>
+      simpa [refinePartitionFuel] using
+        ih (partition := refinePartition A partition)
+
+
+theorem splitBlockByTarget_same_side_common_piece
+    (A : FiniteDFA Q α)
+    (source target : List (Option Q))
+    (symbol : α)
+    (left right : Option Q)
+    (hleft : left ∈ source)
+    (hright : right ∈ source)
+    (hsame :
+      (liftedTransition A left symbol ∈ target) =
+      (liftedTransition A right symbol ∈ target)) :
+    ∃ piece ∈ splitBlockByTarget A source target symbol,
+      left ∈ piece ∧ right ∈ piece := by
+  by_cases h : liftedTransition A left symbol ∈ target
+  · have hr : liftedTransition A right symbol ∈ target := hsame ▸ h
+    let piece := source.filter
+      (fun state => target.contains (liftedTransition A state symbol))
+    have hl : left ∈ piece :=
+      List.mem_filter.mpr ⟨hleft, List.contains_iff_mem.mpr h⟩
+    have rr : right ∈ piece :=
+      List.mem_filter.mpr ⟨hright, List.contains_iff_mem.mpr hr⟩
+    have hn : piece ≠ [] := by
+      intro e
+      simp [e] at hl
+    refine ⟨piece, ?_, hl, rr⟩
+    unfold splitBlockByTarget
+    change piece ∈
+      ([source.filter
+          (fun state => target.contains (liftedTransition A state symbol)),
+        source.filter
+          (fun state => !(target.contains (liftedTransition A state symbol)))]
+        ).filter (fun part => !part.isEmpty)
+    apply List.mem_filter.mpr
+    constructor
+    · simp [piece]
+    · simp [hn]
+  · have hr : liftedTransition A right symbol ∉ target := by
+      intro hr
+      exact h (hsame ▸ hr)
+    let piece := source.filter
+      (fun state => !(target.contains (liftedTransition A state symbol)))
+    have hl : left ∈ piece :=
+      List.mem_filter.mpr ⟨hleft, by simp [piece, h]⟩
+    have rr : right ∈ piece :=
+      List.mem_filter.mpr ⟨hright, by simp [piece, hr]⟩
+    have hn : piece ≠ [] := by
+      intro e
+      simp [e] at hl
+    refine ⟨piece, ?_, hl, rr⟩
+    unfold splitBlockByTarget
+    change piece ∈
+      ([source.filter
+          (fun state => target.contains (liftedTransition A state symbol)),
+        source.filter
+          (fun state => !(target.contains (liftedTransition A state symbol)))]
+        ).filter (fun part => !part.isEmpty)
+    apply List.mem_filter.mpr
+    constructor
+    · simp [piece]
+    · simp [hn]
+
+
+theorem splitPieces_fold_same_side_common_piece
+    (A : FiniteDFA Q α)
+    (alphabet : List α)
+    (pieces : List (List (Option Q)))
+    (target : List (Option Q))
+    (left right : Option Q)
+    (hcovered :
+      ∃ piece ∈ pieces, left ∈ piece ∧ right ∈ piece)
+    (hsame :
+      ∀ symbol ∈ alphabet,
+        (liftedTransition A left symbol ∈ target) =
+        (liftedTransition A right symbol ∈ target)) :
+    ∃ piece ∈
+      alphabet.foldl
+        (fun currentPieces symbol =>
+          currentPieces.flatMap
+            (fun piece =>
+              splitBlockByTarget A piece target symbol))
+        pieces,
+      left ∈ piece ∧ right ∈ piece := by
+  induction alphabet generalizing pieces with
+  | nil =>
+      simpa using hcovered
+  | cons symbol alphabet ih =>
+      obtain ⟨source, hsource, hleft, hright⟩ := hcovered
+      have hsameHead := hsame symbol (by simp)
+      obtain ⟨piece, hpiece, hleftPiece, hrightPiece⟩ :=
+        splitBlockByTarget_same_side_common_piece
+          A source target symbol left right hleft hright hsameHead
+      have hnext :
+          ∃ current ∈
+            pieces.flatMap
+              (fun item =>
+                splitBlockByTarget A item target symbol),
+            left ∈ current ∧ right ∈ current := by
+        exact ⟨piece, List.mem_flatMap.mpr ⟨source, hsource, hpiece⟩,
+          hleftPiece, hrightPiece⟩
+      apply ih (pieces :=
+        pieces.flatMap
+          (fun item =>
+            splitBlockByTarget A item target symbol)) hnext
+      intro a ha
+      exact hsame a (by simp [ha])
+
+
+theorem splitTargets_fold_same_side_common_piece
+    (A : FiniteDFA Q α)
+    (targets : List (List (Option Q)))
+    (pieces : List (List (Option Q)))
+    (left right : Option Q)
+    (hcovered :
+      ∃ piece ∈ pieces, left ∈ piece ∧ right ∈ piece)
+    (hsame :
+      ∀ target ∈ targets,
+        ∀ symbol ∈ A.alphabet,
+          (liftedTransition A left symbol ∈ target) =
+          (liftedTransition A right symbol ∈ target)) :
+    ∃ piece ∈
+      targets.foldl
+        (fun currentPieces target =>
+          A.alphabet.foldl
+            (fun currentPieces symbol =>
+              currentPieces.flatMap
+                (fun piece =>
+                  splitBlockByTarget A piece target symbol))
+            currentPieces)
+        pieces,
+      left ∈ piece ∧ right ∈ piece := by
+  induction targets generalizing pieces with
+  | nil =>
+      simpa using hcovered
+  | cons target targets ih =>
+      have hsameTarget :
+          ∀ symbol ∈ A.alphabet,
+            (liftedTransition A left symbol ∈ target) =
+            (liftedTransition A right symbol ∈ target) := by
+        intro symbol hsymbol
+        exact hsame target (by simp) symbol hsymbol
+      obtain ⟨piece, hpiece, hleft, hright⟩ :=
+        splitPieces_fold_same_side_common_piece
+          A A.alphabet pieces target left right hcovered hsameTarget
+      have hnext :
+          ∃ current ∈
+            A.alphabet.foldl
+              (fun currentPieces symbol =>
+                currentPieces.flatMap
+                  (fun item =>
+                    splitBlockByTarget A item target symbol))
+              pieces,
+            left ∈ current ∧ right ∈ current := by
+        exact ⟨piece, hpiece, hleft, hright⟩
+      apply ih (pieces :=
+        A.alphabet.foldl
+          (fun currentPieces symbol =>
+            currentPieces.flatMap
+              (fun item =>
+                splitBlockByTarget A item target symbol))
+          pieces) hnext
+      intro next hnext symbol hsymbol
+      exact hsame next (List.mem_cons_of_mem target hnext)
+        symbol hsymbol
+
+
+theorem refineBlock_same_side_common_piece
+    (A : FiniteDFA Q α)
+    (partition : List (List (Option Q)))
+    (source : List (Option Q))
+    (left right : Option Q)
+    (hleft : left ∈ source)
+    (hright : right ∈ source)
+    (hsame :
+      ∀ target ∈ partition,
+        ∀ symbol ∈ A.alphabet,
+          (liftedTransition A left symbol ∈ target) =
+          (liftedTransition A right symbol ∈ target)) :
+    ∃ piece ∈ refineBlock A partition source,
+      left ∈ piece ∧ right ∈ piece := by
+  unfold refineBlock
+  exact splitTargets_fold_same_side_common_piece
+    A partition [source] left right
+    ⟨source, by simp, hleft, hright⟩ hsame
+
+
+theorem refinePartition_same_side_common_piece
+    (A : FiniteDFA Q α)
+    (partition : List (List (Option Q)))
+    (source : List (Option Q))
+    (left right : Option Q)
+    (hsource : source ∈ partition)
+    (hleft : left ∈ source)
+    (hright : right ∈ source)
+    (hsame :
+      ∀ target ∈ partition,
+        ∀ symbol ∈ A.alphabet,
+          (liftedTransition A left symbol ∈ target) =
+          (liftedTransition A right symbol ∈ target)) :
+    ∃ piece ∈ refinePartition A partition,
+      left ∈ piece ∧ right ∈ piece := by
+  unfold refinePartition
+  obtain ⟨piece, hpiece, hleftPiece, hrightPiece⟩ :=
+    refineBlock_same_side_common_piece
+      A partition source left right hleft hright hsame
+  exact ⟨piece,
+    List.mem_flatMap.mpr ⟨source, hsource, hpiece⟩,
+    hleftPiece, hrightPiece⟩
+
+
+
+
+theorem language_equivalent_states_share_refinement_block
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A)
+    (fuel : Nat)
+    (left right : Option Q)
+    (hleftReach : left ∈ reachableStates A)
+    (hrightReach : right ∈ reachableStates A)
+    (hequiv :
+      ∀ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) →
+        liftedAccepting A (liftedRunFrom A left word) =
+          liftedAccepting A (liftedRunFrom A right word)) :
+    ∃ block ∈ refinePartitionFuel A fuel (initialPartition A),
+      left ∈ block ∧ right ∈ block := by
+  induction fuel generalizing left right hleftReach hrightReach hequiv with
+  | zero =>
+      have hsameAccept :
+          liftedAccepting A left = liftedAccepting A right := by
+        simpa [liftedRunFrom] using hequiv [] (by simp)
+      obtain ⟨block, hblock, hleft⟩ :=
+        reachable_mem_initialPartition A left hleftReach
+      have hright : right ∈ block := by
+        have hblock' := hblock
+        simp only [initialPartition, List.mem_filter] at hblock'
+        rcases hblock' with ⟨hchoice, _⟩
+        simp only [List.mem_cons, List.mem_singleton] at hchoice
+        rcases hchoice with haccept | hreject | hempty
+        · rw [haccept] at hleft ⊢
+          have hleftAccept : liftedAccepting A left = true :=
+            (List.mem_filter.mp hleft).2
+          apply List.mem_filter.mpr
+          exact ⟨hrightReach, by
+            rw [← hsameAccept]
+            exact hleftAccept⟩
+        · rw [hreject] at hleft ⊢
+          have hleftReject : !(liftedAccepting A left) :=
+            (List.mem_filter.mp hleft).2
+          apply List.mem_filter.mpr
+          exact ⟨hrightReach, by
+            rw [← hsameAccept]
+            exact hleftReject⟩
+        · exact False.elim (by simpa using hempty)
+      exact ⟨block, by simpa [refinePartitionFuel] using hblock,
+        hleft, hright⟩
+  | succ fuel ih =>
+      obtain ⟨source, hsource, hleftSource, hrightSource⟩ :=
+        ih left right hleftReach hrightReach hequiv
+      have hdisjoint :=
+        refinePartitionFuel_preserves_pairwise_disjointness
+          A fuel (initialPartition A)
+          (initialPartition_pairwise_disjoint A)
+      have hsameTargetMembership :
+          ∀ target ∈ refinePartitionFuel A fuel (initialPartition A),
+            ∀ symbol ∈ A.alphabet,
+              (liftedTransition A left symbol ∈ target) =
+                (liftedTransition A right symbol ∈ target) := by
+        intro target htarget symbol hsymbol
+        have hleftNextReach :
+            liftedTransition A left symbol ∈ reachableStates A :=
+          reachableStates_contains_successor
+            A hwf hleftReach hsymbol rfl
+        have hrightNextReach :
+            liftedTransition A right symbol ∈ reachableStates A :=
+          reachableStates_contains_successor
+            A hwf hrightReach hsymbol rfl
+        have hnextEquiv :
+            ∀ word, (∀ item ∈ word, item ∈ A.alphabet) →
+              liftedAccepting A
+                  (liftedRunFrom A (liftedTransition A left symbol) word) =
+                liftedAccepting A
+                  (liftedRunFrom A (liftedTransition A right symbol) word) := by
+          intro word hword
+          have h := hequiv (symbol :: word) (by
+            intro item hitem
+            simp only [List.mem_cons] at hitem
+            rcases hitem with rfl | hitem
+            · exact hsymbol
+            · exact hword item hitem)
+          simpa only [liftedRunFrom_cons] using h
+        obtain ⟨commonBlock, hcommonBlock, hleftNext, hrightNext⟩ :=
+          ih (liftedTransition A left symbol) (liftedTransition A right symbol) hleftNextReach hrightNextReach hnextEquiv
+        apply propext
+        constructor
+        · intro hleftMem
+          by_cases hrightMem :
+              liftedTransition A right symbol ∈ target
+          · exact hrightMem
+          · have hfalse : False :=
+              hdisjoint target htarget commonBlock hcommonBlock
+                (by
+                  intro heq
+                  subst target
+                  exact hrightMem hrightNext)
+                (liftedTransition A left symbol)
+                hleftMem hleftNext
+            exact False.elim hfalse
+        · intro hrightMem
+          by_cases hleftMem :
+              liftedTransition A left symbol ∈ target
+          · exact hleftMem
+          · have hfalse : False :=
+              hdisjoint commonBlock hcommonBlock target htarget
+                (by
+                  intro heq
+                  subst target
+                  exact hleftMem hleftNext)
+                (liftedTransition A right symbol)
+                hrightNext hrightMem
+            exact False.elim hfalse
+      obtain ⟨piece, hpiece, hleftPiece, hrightPiece⟩ :=
+        refinePartition_same_side_common_piece
+          A (refinePartitionFuel A fuel (initialPartition A))
+          source left right hsource hleftSource hrightSource
+          hsameTargetMembership
+      rw [refinePartitionFuel_succ_right]
+      exact ⟨piece, hpiece, hleftPiece, hrightPiece⟩
+
+
+/-- States in the same final refinement block agree on every
+word over the declared alphabet. -/
+
+theorem refinedPartition_block_language_agreement
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A) :
+    ∀ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) →
+      ∀ block, block ∈ refinedPartition A →
+        ∀ left right : Option Q,
+          left ∈ block → right ∈ block →
+          liftedAccepting A (liftedRunFrom A left word) =
+            liftedAccepting A (liftedRunFrom A right word) := by
+  intro word
+  induction word with
+  | nil =>
+      intro hword block hblock left right hleft hright
+      simpa [liftedRunFrom] using
+        refinedPartition_acceptance_consistent
+          A block left right hblock hleft hright
+  | cons symbol suffix ih =>
+      intro hword block hblock left right hleft hright
+      have hsymbol : symbol ∈ A.alphabet :=
+        hword symbol (by simp)
+      have hleftReach :
+          left ∈ reachableStates A :=
+        refinedPartition_blocks_subset_reachable
+          A block hblock left hleft
+      have hrightReach :
+          right ∈ reachableStates A :=
+        refinedPartition_blocks_subset_reachable
+          A block hblock right hright
+      have hleftNextReach :
+          liftedTransition A left symbol ∈ reachableStates A :=
+        reachableStates_contains_successor
+          A hwf hleftReach hsymbol rfl
+      have hrightNextReach :
+          liftedTransition A right symbol ∈ reachableStates A :=
+        reachableStates_contains_successor
+          A hwf hrightReach hsymbol rfl
+      obtain ⟨destLeft, hdestLeft, hleftNext⟩ :=
+        refinedPartition_coverage A
+          (liftedTransition A left symbol) hleftNextReach
+      obtain ⟨destRight, hdestRight, hrightNext⟩ :=
+        refinedPartition_coverage A
+          (liftedTransition A right symbol) hrightNextReach
+      have hdestEq :=
+        refinedPartition_transition_same_block
+          A hwf block destLeft destRight symbol
+          left right hblock hleft hright hsymbol
+          hdestLeft hleftNext hdestRight hrightNext
+      have hsuffix :
+          ∀ item ∈ suffix, item ∈ A.alphabet := by
+        intro item hitem
+        exact hword item (by simp [hitem])
+      have hrightNext' :
+          liftedTransition A right symbol ∈ destLeft := by
+        simpa [hdestEq] using hrightNext
+      exact ih hsuffix destLeft hdestLeft
+        (liftedTransition A left symbol)
+        (liftedTransition A right symbol)
+        hleftNext hrightNext'
+
+
+/-- Any two distinct final blocks contain representatives distinguished
+by an alphabet word. -/
+
+theorem distinct_refined_blocks_have_distinguishing_word
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A)
+    (leftBlock rightBlock : List (Option Q))
+    (hleftBlock : leftBlock ∈ refinedPartition A)
+    (hrightBlock : rightBlock ∈ refinedPartition A)
+    (hne : leftBlock ≠ rightBlock) :
+    ∃ leftRep rightRep,
+      leftRep ∈ leftBlock ∧ rightRep ∈ rightBlock ∧
+      ∃ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) ∧
+        liftedAccepting A (liftedRunFrom A leftRep word) ≠
+          liftedAccepting A (liftedRunFrom A rightRep word) := by
+  obtain ⟨leftRep, hleftHead, hleftRep⟩ :=
+    refinedPartition_head_mem A leftBlock hleftBlock
+  obtain ⟨rightRep, hrightHead, hrightRep⟩ :=
+    refinedPartition_head_mem A rightBlock hrightBlock
+
+  by_cases hdist :
+      ∃ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) ∧
+        liftedAccepting A (liftedRunFrom A leftRep word) ≠
+          liftedAccepting A (liftedRunFrom A rightRep word)
+  · exact ⟨leftRep, rightRep, hleftRep, hrightRep, hdist⟩
+  · have hequiv :
+        ∀ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) →
+          liftedAccepting A (liftedRunFrom A leftRep word) =
+            liftedAccepting A (liftedRunFrom A rightRep word) := by
+      intro word hword
+      by_cases heq :
+          liftedAccepting A (liftedRunFrom A leftRep word) =
+            liftedAccepting A (liftedRunFrom A rightRep word)
+      · exact heq
+      · exact False.elim (hdist ⟨word, hword, heq⟩)
+
+    obtain ⟨commonBlock, hcommonBlock, hleftCommon, hrightCommon⟩ :=
+      language_equivalent_states_share_refinement_block
+        A hwf (reachableStates A).length
+        leftRep rightRep
+        (refinedPartition_blocks_subset_reachable
+          A leftBlock hleftBlock leftRep hleftRep)
+        (refinedPartition_blocks_subset_reachable
+          A rightBlock hrightBlock rightRep hrightRep)
+        hequiv
+
+    have hcommonFinal :
+        commonBlock ∈ refinedPartition A := by
+      simpa [refinedPartition] using hcommonBlock
+
+    have hdisjoint := refinedPartition_pairwise_disjoint A
+
+    have hleftEq : leftBlock = commonBlock := by
+      by_cases heq : leftBlock = commonBlock
+      · exact heq
+      · exact False.elim
+          (hdisjoint leftBlock hleftBlock commonBlock hcommonFinal
+            heq leftRep hleftRep hleftCommon)
+
+    have hrightEq : rightBlock = commonBlock := by
+      by_cases heq : rightBlock = commonBlock
+      · exact heq
+      · exact False.elim
+          (hdisjoint rightBlock hrightBlock commonBlock hcommonFinal
+            heq rightRep hrightRep hrightCommon)
+
+    exact False.elim (hne (hleftEq.trans hrightEq.symm))
+
+
+/-- Distinct states of the quotient DFA are distinguishable by an
+alphabet word. -/
+
+theorem quotient_distinct_blocks_distinguishable
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A)
+    (leftBlock rightBlock : List (Option Q))
+    (hleftBlock : leftBlock ∈ refinedPartition A)
+    (hrightBlock : rightBlock ∈ refinedPartition A)
+    (hne : leftBlock ≠ rightBlock) :
+    ∃ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) ∧
+      liftedAccepting (quotientDFA A)
+        (List.foldl
+          (fun current symbol =>
+            liftedTransition (quotientDFA A) current symbol)
+          (some leftBlock) word) ≠
+      liftedAccepting (quotientDFA A)
+        (List.foldl
+          (fun current symbol =>
+            liftedTransition (quotientDFA A) current symbol)
+          (some rightBlock) word) := by
+  obtain ⟨leftRep, rightRep, hleftRep, hrightRep,
+      word, hword, hdist⟩ :=
+    distinct_refined_blocks_have_distinguishing_word
+      A hwf leftBlock rightBlock hleftBlock hrightBlock hne
+
+  obtain ⟨leftTarget, hleftRun, hleftTarget, hleftOriginal⟩ :=
+    quotientRun_corresponds_from
+      A hwf leftBlock leftRep hleftBlock hleftRep word hword
+
+  obtain ⟨rightTarget, hrightRun, hrightTarget, hrightOriginal⟩ :=
+    quotientRun_corresponds_from
+      A hwf rightBlock rightRep hrightBlock hrightRep word hword
+
+  have hleftAccept :
+      liftedAccepting (quotientDFA A)
+          (List.foldl
+            (fun current symbol =>
+              liftedTransition (quotientDFA A) current symbol)
+            (some leftBlock) word) =
+        liftedAccepting A (liftedRunFrom A leftRep word) := by
+    rw [hleftRun]
+    exact quotientAccepting_corresponds
+      A leftTarget (liftedRunFrom A leftRep word)
+      hleftTarget hleftOriginal
+
+  have hrightAccept :
+      liftedAccepting (quotientDFA A)
+          (List.foldl
+            (fun current symbol =>
+              liftedTransition (quotientDFA A) current symbol)
+            (some rightBlock) word) =
+        liftedAccepting A (liftedRunFrom A rightRep word) := by
+    rw [hrightRun]
+    exact quotientAccepting_corresponds
+      A rightTarget (liftedRunFrom A rightRep word)
+      hrightTarget hrightOriginal
+
+  refine ⟨word, hword, ?_⟩
+  intro hquotientEqual
+  apply hdist
+  calc
+    liftedAccepting A (liftedRunFrom A leftRep word) =
+        liftedAccepting (quotientDFA A)
+          (List.foldl
+            (fun current symbol =>
+              liftedTransition (quotientDFA A) current symbol)
+            (some leftBlock) word) := hleftAccept.symm
+    _ =
+        liftedAccepting (quotientDFA A)
+          (List.foldl
+            (fun current symbol =>
+              liftedTransition (quotientDFA A) current symbol)
+            (some rightBlock) word) := hquotientEqual
+    _ =
+        liftedAccepting A (liftedRunFrom A rightRep word) := hrightAccept
+
+/-- Extract the transition labels from a data-valued DFA walk. -/
+def dfaWalkSymbols
+    {A : FiniteDFA Q α}
+    {start target : Option Q} :
+    DFAWalk A start target → List α
+  | .nil _ => []
+  | .cons symbol _ _ tail => symbol :: dfaWalkSymbols tail
+
+/-- The labels extracted from a walk are all in the DFA alphabet. -/
+theorem dfaWalkSymbols_valid
+    {A : FiniteDFA Q α}
+    {start target : Option Q}
+    (w : DFAWalk A start target) :
+    ∀ symbol ∈ dfaWalkSymbols w, symbol ∈ A.alphabet := by
+  induction w with
+  | nil state =>
+      simp [dfaWalkSymbols]
+  | @cons state next target symbol hsymbol htransition tail ih =>
+      intro item hitem
+      simp only [dfaWalkSymbols, List.mem_cons] at hitem
+      rcases hitem with heq | htail
+      · simpa [heq] using hsymbol
+      · exact ih item htail
+
+/-- Running the labels of a walk from its start reaches its endpoint. -/
+theorem dfaWalkSymbols_run
+    {A : FiniteDFA Q α}
+    {start target : Option Q}
+    (w : DFAWalk A start target) :
+    List.foldl
+      (fun current symbol => liftedTransition A current symbol)
+      start (dfaWalkSymbols w) = target := by
+  induction w with
+  | nil state =>
+      rfl
+  | @cons state next target symbol hsymbol htransition tail ih =>
+      simp only [dfaWalkSymbols, List.foldl_cons]
+      rw [htransition]
+      exact ih
+
+
+/-- The lifted run from an arbitrary state respects word append. -/
+theorem liftedRunFrom_append_generic
+    {R : Type} [DecidableEq R]
+    (B : FiniteDFA R α)
+    (start : Option R)
+    (pre suffix : List α) :
+    liftedRunFrom B start (pre ++ suffix) =
+      liftedRunFrom B (liftedRunFrom B start pre) suffix := by
+  simp [liftedRunFrom, List.foldl_append]
+
+/-- A common lifted state after two prefixes gives equal acceptance
+for every common suffix. -/
+theorem same_lifted_state_same_suffix_acceptance
+    {R : Type} [DecidableEq R]
+    (B : FiniteDFA R α)
+    (leftPrefix rightPrefix suffix : List α)
+    (hstate :
+      liftedRun B leftPrefix = liftedRun B rightPrefix) :
+    accepts B (leftPrefix ++ suffix) =
+      accepts B (rightPrefix ++ suffix) := by
+  have hstate' := hstate
+  change
+    List.foldl (fun current symbol =>
+      liftedTransition B current symbol) (some B.initial) leftPrefix =
+    List.foldl (fun current symbol =>
+      liftedTransition B current symbol) (some B.initial) rightPrefix
+    at hstate'
+  simp only [accepts, liftedRun, List.foldl_append]
+  rw [hstate']
+
+
+/-- Language equivalence from the initial states transfers to
+acceptance after any two alphabet-valid access words and suffix. -/
+theorem equivalent_languages_preserve_suffix_comparison
+    {R : Type} [DecidableEq R]
+    (A : FiniteDFA Q α)
+    (B : FiniteDFA R α)
+    (hEquivalent :
+      ∀ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) →
+        accepts B word = accepts A word)
+    (leftPrefix rightPrefix suffix : List α)
+    (hleft : ∀ symbol ∈ leftPrefix, symbol ∈ A.alphabet)
+    (hright : ∀ symbol ∈ rightPrefix, symbol ∈ A.alphabet)
+    (hsuffix : ∀ symbol ∈ suffix, symbol ∈ A.alphabet) :
+    accepts B (leftPrefix ++ suffix) =
+      accepts A (leftPrefix ++ suffix) ∧
+    accepts B (rightPrefix ++ suffix) =
+      accepts A (rightPrefix ++ suffix) := by
+  constructor
+  · apply hEquivalent
+    intro symbol hsymbol
+    simp only [List.mem_append] at hsymbol
+    rcases hsymbol with hpre | hsuf
+    · exact hleft symbol hpre
+    · exact hsuffix symbol hsuf
+  · apply hEquivalent
+    intro symbol hsymbol
+    simp only [List.mem_append] at hsymbol
+    rcases hsymbol with hpre | hsuf
+    · exact hright symbol hpre
+    · exact hsuffix symbol hsuf
+
+
+/-- Every reachable lifted state has an alphabet-valid access word
+that reaches it from the initial state. -/
+theorem reachable_has_access_word
+    (A : FiniteDFA Q α)
+    (target : Option Q)
+    (hreachable : Reachable A target) :
+    ∃ word,
+      (∀ symbol ∈ word, symbol ∈ A.alphabet) ∧
+      liftedRun A word = target := by
+  obtain ⟨walk⟩ := reachable_exists_dfaWalk A hreachable
+  refine ⟨dfaWalkSymbols walk, dfaWalkSymbols_valid walk, ?_⟩
+  exact dfaWalkSymbols_run walk
+
+
+/-- If access words for representatives of two final blocks reach
+the same state in a language-equivalent competitor, the blocks
+must be equal. -/
+theorem competitor_access_state_injective_on_blocks
+    {R : Type} [DecidableEq R]
+    (A : FiniteDFA Q α)
+    (B : FiniteDFA R α)
+    (hwf : WellFormed A)
+    (hEquivalent :
+      ∀ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) →
+        accepts B word = accepts A word)
+    (leftBlock rightBlock : List (Option Q))
+    (hleftBlock : leftBlock ∈ refinedPartition A)
+    (hrightBlock : rightBlock ∈ refinedPartition A)
+    (leftRep rightRep : Option Q)
+    (hleftRep : leftRep ∈ leftBlock)
+    (hrightRep : rightRep ∈ rightBlock)
+    (leftPrefix rightPrefix : List α)
+    (hleftValid :
+      ∀ symbol ∈ leftPrefix, symbol ∈ A.alphabet)
+    (hrightValid :
+      ∀ symbol ∈ rightPrefix, symbol ∈ A.alphabet)
+    (hleftAccess : liftedRun A leftPrefix = leftRep)
+    (hrightAccess : liftedRun A rightPrefix = rightRep)
+    (hsame :
+      liftedRun B leftPrefix = liftedRun B rightPrefix) :
+    leftBlock = rightBlock := by
+  by_cases hblocks : leftBlock = rightBlock
+  · exact hblocks
+  ·
+    exfalso
+    obtain ⟨sepLeft, sepRight, hsepLeft, hsepRight,
+        suffix, hsuffix, hdist⟩ :=
+      distinct_refined_blocks_have_distinguishing_word
+        A hwf leftBlock rightBlock
+        hleftBlock hrightBlock hblocks
+
+    have hleftAgreement :=
+      refinedPartition_block_language_agreement
+        A hwf suffix hsuffix leftBlock hleftBlock
+        leftRep sepLeft hleftRep hsepLeft
+
+    have hrightAgreement :=
+      refinedPartition_block_language_agreement
+        A hwf suffix hsuffix rightBlock hrightBlock
+        rightRep sepRight hrightRep hsepRight
+
+    have hrepresentativesDistinguished :
+        liftedAccepting A (liftedRunFrom A leftRep suffix) ≠
+          liftedAccepting A (liftedRunFrom A rightRep suffix) := by
+      intro heq
+      apply hdist
+      calc
+        liftedAccepting A (liftedRunFrom A sepLeft suffix) =
+            liftedAccepting A (liftedRunFrom A leftRep suffix) :=
+          hleftAgreement.symm
+        _ = liftedAccepting A (liftedRunFrom A rightRep suffix) :=
+          heq
+        _ = liftedAccepting A (liftedRunFrom A sepRight suffix) :=
+          hrightAgreement
+
+    have hcompetitorAgreement :=
+      same_lifted_state_same_suffix_acceptance
+        B leftPrefix rightPrefix suffix hsame
+
+    have hleftEquivalent :=
+      hEquivalent (leftPrefix ++ suffix) (by
+        intro symbol hsymbol
+        simp only [List.mem_append] at hsymbol
+        rcases hsymbol with hpre | hsuf
+        · exact hleftValid symbol hpre
+        · exact hsuffix symbol hsuf)
+
+    have hrightEquivalent :=
+      hEquivalent (rightPrefix ++ suffix) (by
+        intro symbol hsymbol
+        simp only [List.mem_append] at hsymbol
+        rcases hsymbol with hpre | hsuf
+        · exact hrightValid symbol hpre
+        · exact hsuffix symbol hsuf)
+
+    have hleftRun :
+      accepts A (leftPrefix ++ suffix) =
+        liftedAccepting A (liftedRunFrom A leftRep suffix) := by
+      have haccess := hleftAccess
+      change List.foldl (fun current symbol =>
+        liftedTransition A current symbol) (some A.initial) leftPrefix =
+        leftRep at haccess
+      simp only [accepts, liftedRun, List.foldl_append, liftedRunFrom]
+      rw [haccess]
+    have hrightRun :
+      accepts A (rightPrefix ++ suffix) =
+        liftedAccepting A (liftedRunFrom A rightRep suffix) := by
+      have haccess := hrightAccess
+      change List.foldl (fun current symbol =>
+        liftedTransition A current symbol) (some A.initial) rightPrefix =
+        rightRep at haccess
+      simp only [accepts, liftedRun, List.foldl_append, liftedRunFrom]
+      rw [haccess]
+    apply hrepresentativesDistinguished
+    calc
+      liftedAccepting A (liftedRunFrom A leftRep suffix) =
+          accepts A (leftPrefix ++ suffix) :=
+        hleftRun.symm
+      _ = accepts B (leftPrefix ++ suffix) :=
+        hleftEquivalent.symm
+      _ = accepts B (rightPrefix ++ suffix) :=
+        hcompetitorAgreement
+      _ = accepts A (rightPrefix ++ suffix) :=
+        hrightEquivalent
+      _ = liftedAccepting A (liftedRunFrom A rightRep suffix) :=
+        hrightRun
+
+/-- Every final refined block has an alphabet-valid access word
+that reaches its head representative. -/
+theorem every_refined_block_has_access_word
+    (A : FiniteDFA Q α)
+    (block : List (Option Q))
+    (hblock : block ∈ refinedPartition A) :
+    ∃ word,
+      (∀ symbol ∈ word, symbol ∈ A.alphabet) ∧
+      liftedRun A word = block.headD none := by
+  have hnonempty : block ≠ [] := by
+    unfold refinedPartition at hblock
+    exact refinePartitionFuel_preserves_nonempty
+      A (reachableStates A).length (initialPartition A)
+      (initialPartition_blocks_nonempty A) block hblock
+  have hhead : block.headD none ∈ block := by
+    cases block with
+    | nil => contradiction
+    | cons head tail => simp
+  have hreachable :
+      Reachable A (block.headD none) :=
+    reachableStates_mem_reachable A
+      (refinedPartition_blocks_subset_reachable
+        A block hblock (block.headD none) hhead)
+  exact reachable_has_access_word A (block.headD none) hreachable
+
+
+/-- The final quotient partition injects into the reachable lifted
+states of any well-formed language-equivalent competitor. -/
+theorem competitor_refinedPartition_length_bound
+    {R : Type} [DecidableEq R]
+    (A : FiniteDFA Q α)
+    (B : FiniteDFA R α)
+    (hwfA : WellFormed A)
+    (hwfB : WellFormed B)
+    (hAlphabet : A.alphabet = B.alphabet)
+    (hEquivalent :
+      ∀ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) →
+        accepts B word = accepts A word) :
+    (refinedPartition A).length ≤ (reachableStates B).length := by
+  classical
+
+  let accessWord := fun (block : List (Option Q)) =>
+    if h : block ∈ refinedPartition A then
+      Classical.choose
+        (every_refined_block_has_access_word A block h)
+    else
+      []
+
+  have accessSpec :
+      ∀ block, (hblock : block ∈ refinedPartition A) →
+        (∀ symbol ∈ accessWord block, symbol ∈ A.alphabet) ∧
+        liftedRun A (accessWord block) = block.headD none := by
+    intro block hblock
+    simp only [accessWord, dif_pos hblock]
+    exact Classical.choose_spec
+      (every_refined_block_has_access_word A block hblock)
+
+  let competitorState := fun (block : List (Option Q)) =>
+    liftedRun B (accessWord block)
+
+  have hmap_nodup :
+      ∀ blocks : List (List (Option Q)),
+        blocks.Nodup →
+        (∀ block ∈ blocks, block ∈ refinedPartition A) →
+        (∀ block ∈ blocks, block ≠ []) →
+        (blocks.map competitorState).Nodup := by
+    intro blocks
+    induction blocks with
+    | nil =>
+        intro _ _ _
+        simp [competitorState]
+    | cons block rest ih =>
+        intro hblocks hvalid hnonempty
+        simp only [List.map_cons, List.nodup_cons]
+        constructor
+        · intro hmem
+          rcases List.mem_map.mp hmem with
+            ⟨other, hother, heq⟩
+          have hne : block ≠ other := by
+            intro heq'
+            subst other
+            exact (List.nodup_cons.mp hblocks).1 hother
+          have hb := hvalid block (by simp)
+          have ho := hvalid other (by simp [hother])
+          have hblock_nonempty := hnonempty block (by simp)
+          have hother_nonempty := hnonempty other (by simp [hother])
+          have hleftRep : block.headD none ∈ block := by
+            cases block with
+            | nil => exact False.elim (hblock_nonempty rfl)
+            | cons head tail => exact List.mem_cons_self
+          have hrightRep : other.headD none ∈ other := by
+            cases other with
+            | nil => exact False.elim (hother_nonempty rfl)
+            | cons head tail => exact List.mem_cons_self
+          obtain ⟨hleftValid, hleftAccess⟩ :=
+            accessSpec block hb
+          obtain ⟨hrightValid, hrightAccess⟩ :=
+            accessSpec other ho
+          have hsame :
+              liftedRun B (accessWord block) =
+                liftedRun B (accessWord other) := by
+            simpa [competitorState] using heq.symm
+          have hblocksEq :=
+            competitor_access_state_injective_on_blocks
+              A B hwfA hEquivalent
+              block other hb ho
+              (block.headD none) (other.headD none)
+              hleftRep hrightRep
+              (accessWord block) (accessWord other)
+              hleftValid hrightValid
+              hleftAccess hrightAccess hsame
+          exact hne hblocksEq
+        · apply ih
+          · exact (List.nodup_cons.mp hblocks).2
+          · intro item hitem
+            exact hvalid item (by simp [hitem])
+          · intro item hitem
+            exact hnonempty item (by simp [hitem])
+
+  have hnodup :
+      ((refinedPartition A).map competitorState).Nodup :=
+    hmap_nodup (refinedPartition A)
+      (refinedPartition_nodup A)
+      (by intro block hblock; exact hblock)
+      (by
+        intro block hblock
+        unfold refinedPartition at hblock
+        exact refinePartitionFuel_preserves_nonempty
+          A (reachableStates A).length (initialPartition A)
+          (initialPartition_blocks_nonempty A) block hblock)
+
+  have hsubset :
+      (refinedPartition A).map competitorState ⊆
+        reachableStates B := by
+    intro state hstate
+    rcases List.mem_map.mp hstate with
+      ⟨block, hblock, heq⟩
+    have hb : block ∈ refinedPartition A := hblock
+    have ⟨hvalid, _⟩ := accessSpec block hb
+    have hvalidB :
+        ∀ symbol ∈ accessWord block, symbol ∈ B.alphabet := by
+      simpa [hAlphabet] using hvalid
+    have hreachable :
+        Reachable B (liftedRun B (accessWord block)) :=
+      liftedRun_reachable B (accessWord block) hvalidB
+    rw [← heq]
+    exact reachable_mem_reachableStates B hwfB hreachable
+
+  have hlength :=
+    List.Nodup.length_le_of_subset hnodup hsubset
+  simpa [competitorState] using hlength
+
+
+/-- The reachable lifted states of a well-formed partial DFA are
+bounded by its declared states plus the implicit rejecting sink. -/
+theorem reachableStates_length_le_states_succ
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A) :
+    (reachableStates A).length ≤ A.states.length + 1 := by
+  have hsubset : reachableStates A ⊆ liftedStates A := by
+    intro state hstate
+    exact reachableStates_mem_liftedStates A hwf state hstate
+  have hlength :=
+    List.Nodup.length_le_of_subset
+      (reachableStates_nodup A) hsubset
+  simpa [liftedStates] using hlength
+
+/-- General state-count lower bound for a language-equivalent
+well-formed partial-DFA competitor. The extra state accounts for
+the competitor's implicit rejecting sink. -/
+theorem quotient_state_count_lower_bound
+    {R : Type} [DecidableEq R]
+    (A : FiniteDFA Q α)
+    (B : FiniteDFA R α)
+    (hwfA : WellFormed A)
+    (hwfB : WellFormed B)
+    (hAlphabet : A.alphabet = B.alphabet)
+    (hEquivalent :
+      ∀ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) →
+        accepts B word = accepts A word) :
+    (refinedPartition A).length ≤ B.states.length + 1 := by
+  have hquotient :=
+    competitor_refinedPartition_length_bound
+      A B hwfA hwfB hAlphabet hEquivalent
+  have hreachable :=
+    reachableStates_length_le_states_succ B hwfB
+  omega
+
+
+
+
+/--
+Every quotient state has a defined transition for every symbol
+in the declared alphabet. Thus the quotient is total on its
+declared state space and alphabet.
+-/
+theorem quotientDFA_transition_total
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A)
+    (block : List (Option Q))
+    (hblock : block ∈ refinedPartition A)
+    (symbol : α)
+    (hsymbol : symbol ∈ A.alphabet) :
+    ∃ target,
+      (quotientDFA A).transition block symbol = some target ∧
+      target ∈ (quotientDFA A).states := by
+  obtain ⟨representative, hhead, hrepresentative⟩ :=
+    refinedPartition_head_mem A block hblock
+  obtain ⟨target, htransition, _hsuccessor⟩ :=
+    quotientTransition_corresponds
+      A hwf block representative symbol
+      hblock hrepresentative hsymbol
+  refine ⟨target, ?_, ?_⟩
+  · simpa [quotientDFA] using htransition
+  · exact (quotientDFA_wellFormed A hwf).2.2
+      block symbol target hblock hsymbol
+      (by simpa [quotientDFA] using htransition)
+
+
+/--
+The quotient construction is a reachable, language-preserving,
+pairwise distinguishable DFA. Its state count is minimal up to the
+implicit rejecting sink required by the semantics of partial DFAs:
+for every well-formed language-equivalent partial-DFA competitor, the
+quotient has at most one more state than the competitor's declared
+state list.
+-/
+theorem quotientDFA_is_minimal
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A) :
+    WellFormed (quotientDFA A) ∧
+    (∀ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) →
+      accepts (quotientDFA A) word = accepts A word) ∧
+    (∀ block, block ∈ refinedPartition A →
+      ∀ symbol, symbol ∈ A.alphabet →
+        ∃ target,
+          (quotientDFA A).transition block symbol = some target ∧
+          target ∈ (quotientDFA A).states) ∧
+    (∀ block, block ∈ refinedPartition A →
+      Reachable (quotientDFA A) (some block)) ∧
+    (∀ leftBlock rightBlock,
+      leftBlock ∈ refinedPartition A →
+      rightBlock ∈ refinedPartition A →
+      leftBlock ≠ rightBlock →
+      ∃ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) ∧
+        liftedAccepting (quotientDFA A)
+          (List.foldl
+            (fun current symbol =>
+              liftedTransition (quotientDFA A) current symbol)
+            (some leftBlock) word) ≠
+        liftedAccepting (quotientDFA A)
+          (List.foldl
+            (fun current symbol =>
+              liftedTransition (quotientDFA A) current symbol)
+            (some rightBlock) word)) ∧
+    (∀ {R : Type} [DecidableEq R] (B : FiniteDFA R α),
+      WellFormed B →
+      A.alphabet = B.alphabet →
+      (∀ word, (∀ symbol ∈ word, symbol ∈ A.alphabet) →
+        accepts B word = accepts A word) →
+      (quotientDFA A).states.length ≤ B.states.length + 1) := by
+  refine ⟨quotientDFA_wellFormed A hwf, ?_, ?_, ?_, ?_, ?_⟩
+  · intro word hword
+    exact quotient_accepts_iff A hwf word hword
+  · intro block hblock symbol hsymbol
+    exact quotientDFA_transition_total
+      A hwf block hblock symbol hsymbol
+  · intro block hblock
+    exact quotient_every_block_reachable A hwf block hblock
+  · intro leftBlock rightBlock hleft hright hne
+    exact quotient_distinct_blocks_distinguishable
+      A hwf leftBlock rightBlock hleft hright hne
+  · intro R inst B hwfB hAlphabet hEquivalent
+    simpa [quotientDFA] using
+      (quotient_state_count_lower_bound
+        A B hwf hwfB hAlphabet hEquivalent)
 
 end FormalAutomata.Minimize
