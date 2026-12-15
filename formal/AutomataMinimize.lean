@@ -2343,10 +2343,6 @@ theorem splitTargets_fold_sublist
       exact ⟨source, hsource, hsub.trans hprev⟩
 
 /--
-A piece produced after processing a suffix of symbols is a
-sublist of some piece that existed before that suffix.
--/
-/--
 An element of a list can be isolated as a singleton between
 a prefix and suffix.
 -/
@@ -3948,6 +3944,34 @@ def liftedRun (A : FiniteDFA Q α) (word : List α) : Option Q :=
 def accepts (A : FiniteDFA Q α) (word : List α) : Bool :=
   liftedAccepting A (liftedRun A word)
 
+/--
+Running a word over declared alphabet symbols from the initial
+state always produces a reachable lifted state.
+-/
+theorem liftedRun_reachable
+    (A : FiniteDFA Q α)
+    (word : List α)
+    (hword : ∀ symbol ∈ word, symbol ∈ A.alphabet) :
+    Reachable A (liftedRun A word) := by
+  unfold liftedRun
+  generalize hstart : (some A.initial) = current
+  have hreachable : Reachable A current := by
+    rw [← hstart]
+    exact Reachable.initial
+  clear hstart
+  induction word generalizing current with
+  | nil =>
+      simpa using hreachable
+  | cons symbol rest ih =>
+      have hsymbol : symbol ∈ A.alphabet :=
+        hword symbol (by simp)
+      have hrest : ∀ item ∈ rest, item ∈ A.alphabet := by
+        intro item hitem
+        exact hword item (by simp [hitem])
+      simp only [List.foldl_cons]
+      apply ih hrest
+      · exact Reachable.step hreachable hsymbol rfl
+
 theorem sink_transition_is_sink
     (A : FiniteDFA Q α) (symbol : α) :
     liftedTransition A none symbol = none := rfl
@@ -3992,6 +4016,132 @@ theorem findBlock?_some
         obtain ⟨hblock, hmember⟩ := ih htail
         exact ⟨by simp [hblock], hmember⟩
 
+/--
+A state covered by a partition has a successful block lookup.
+-/
+theorem findBlock?_exists_of_covered
+    {β : Type} [DecidableEq β]
+    (partition : List (List β))
+    (state : β)
+    (hcovered : ∃ block ∈ partition, state ∈ block) :
+    ∃ block, findBlock? partition state = some block := by
+  induction partition with
+  | nil =>
+      rcases hcovered with ⟨block, hblock, _⟩
+      simp at hblock
+  | cons head tail ih =>
+      by_cases hstate : state ∈ head
+      · exact ⟨head, by simp [findBlock?, hstate]⟩
+      · have htail : ∃ block ∈ tail, state ∈ block := by
+          rcases hcovered with ⟨block, hblock, hmem⟩
+          rcases List.mem_cons.mp hblock with heq | htail
+          · subst block
+            exact False.elim (hstate hmem)
+          · exact ⟨block, htail, hmem⟩
+        obtain ⟨block, hfind⟩ := ih htail
+        exact ⟨block, by simpa [findBlock?, hstate] using hfind⟩
+
+theorem refinedPartition_transition_same_block
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A)
+    (part dest₁ dest₂ : List (Option Q))
+    (symbol : α)
+    (state₁ state₂ : Option Q)
+    (hpart : part ∈ refinedPartition A)
+    (hmem₁ : state₁ ∈ part)
+    (hmem₂ : state₂ ∈ part)
+    (hsym : symbol ∈ A.alphabet)
+    (hdest₁ : dest₁ ∈ refinedPartition A)
+    (hdest₁_mem : liftedTransition A state₁ symbol ∈ dest₁)
+    (hdest₂ : dest₂ ∈ refinedPartition A)
+    (hdest₂_mem : liftedTransition A state₂ symbol ∈ dest₂) :
+    dest₁ = dest₂ := by
+  apply Classical.byContradiction
+  intro hne
+
+  have hstableBool :=
+    refinedPartition_stable A hwf
+
+  have hstable :
+      refinePartition A (refinedPartition A) =
+        refinedPartition A := by
+    have hbeq :
+        refinePartition A (refinedPartition A) ==
+          refinedPartition A := by
+      simpa [partitionStable] using hstableBool
+    exact LawfulBEq.eq_of_beq hbeq
+
+  have hnot :
+      liftedTransition A state₂ symbol ∉ dest₁ := by
+    intro hright
+    exact refinedPartition_pairwise_disjoint
+      A dest₁ hdest₁ dest₂ hdest₂ hne
+      (liftedTransition A state₂ symbol)
+      hright hdest₂_mem
+
+  obtain ⟨targetsBefore, targetsAfter, htargets⟩ :=
+    list_exists_append_singleton_of_mem
+      (refinedPartition A) dest₁ hdest₁
+
+  obtain ⟨symbolsBefore, symbolsAfter, halphabet⟩ :=
+    list_exists_append_singleton_of_mem
+      A.alphabet symbol hsym
+
+  have hpart' :
+      part ∈ refinePartition A (refinedPartition A) := by
+    rw [hstable]
+    exact hpart
+
+  obtain ⟨source, hsource, hpartSource⟩ :=
+    List.mem_flatMap.mp hpart'
+
+  rw [htargets] at hsource hpartSource
+
+  have hsourceFinal : source ∈ refinedPartition A := by
+    rw [htargets]
+    exact hsource
+
+  have hsourceNonempty : source ≠ [] := by
+    unfold refinedPartition at hsourceFinal
+    exact refinePartitionFuel_preserves_nonempty
+      A (reachableStates A).length (initialPartition A)
+      (initialPartition_blocks_nonempty A) source hsourceFinal
+
+  have hpartitionNonempty :
+      ∀ item ∈
+        targetsBefore ++ [dest₁] ++ targetsAfter,
+        item ≠ [] := by
+    intro item hitem
+    have hitem' : item ∈ refinedPartition A := by
+      rw [htargets]
+      exact hitem
+    unfold refinedPartition at hitem'
+    exact refinePartitionFuel_preserves_nonempty
+      A (reachableStates A).length (initialPartition A)
+      (initialPartition_blocks_nonempty A) item hitem'
+
+  obtain ⟨piece, hpiece, hpieceSub⟩ :=
+    refineBlock_piece_sublist_before_test
+      A targetsBefore dest₁ targetsAfter source part
+      symbolsBefore symbolsAfter symbol halphabet hpartSource
+
+  have hleft : state₁ ∈ piece :=
+    hpieceSub.subset hmem₁
+
+  have hright : state₂ ∈ piece :=
+    hpieceSub.subset hmem₂
+
+  have hgrowth :=
+    refinePartition_length_gt_of_transition_distinction
+      A targetsBefore dest₁ targetsAfter source
+      symbolsBefore symbolsAfter symbol piece state₁ state₂
+      hpartitionNonempty hsource hsourceNonempty halphabet
+      hpiece hleft hright hdest₁_mem hnot
+
+  rw [← htargets] at hgrowth
+  rw [hstable] at hgrowth
+  omega
+
 /-- The block containing the original initial state. -/
 def quotientInitial (A : FiniteDFA Q α) :
     List (Option Q) :=
@@ -4033,5 +4183,52 @@ def quotientDFA (A : FiniteDFA Q α) :
   initial := quotientInitial A
   accepting := quotientAccepting A
   transition := quotientTransition A
+
+/--
+The quotient DFA is well formed: its initial block exists,
+its accepting blocks are declared states, and every successful
+quotient transition targets a declared block.
+-/
+theorem quotientDFA_wellFormed
+    (A : FiniteDFA Q α)
+    (hwf : WellFormed A) :
+    WellFormed (quotientDFA A) := by
+  constructor
+  · have hinitial : Reachable A (some A.initial) :=
+      Reachable.initial
+    have hreachable :=
+      reachable_mem_reachableStates A hwf hinitial
+    obtain ⟨block, hblock, hstate⟩ :=
+      refinedPartition_coverage A
+        (some A.initial) hreachable
+    obtain ⟨initialBlock, hfind⟩ :=
+      findBlock?_exists_of_covered
+        (refinedPartition A) (some A.initial)
+        ⟨block, hblock, hstate⟩
+    have hblockMem :=
+      (findBlock?_some
+        (refinedPartition A) (some A.initial)
+        initialBlock hfind).1
+    change quotientInitial A ∈ refinedPartition A
+    simpa [quotientInitial, hfind] using hblockMem
+  constructor
+  · intro block hblock
+    change block ∈ quotientAccepting A at hblock
+    exact (List.mem_filter.mp hblock).1
+  · intro block symbol target hblock hsymbol htransition
+    change block ∈ refinedPartition A at hblock
+    change symbol ∈ A.alphabet at hsymbol
+    change quotientTransition A block symbol = some target
+      at htransition
+    unfold quotientTransition at htransition
+    cases hhead : block.head? with
+    | none =>
+        simp [hhead] at htransition
+    | some representative =>
+        simp [hhead] at htransition
+        exact (findBlock?_some
+          (refinedPartition A)
+          (liftedTransition A representative symbol)
+          target htransition).1
 
 end FormalAutomata.Minimize
